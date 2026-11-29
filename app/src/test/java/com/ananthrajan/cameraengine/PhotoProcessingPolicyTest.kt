@@ -19,4 +19,25 @@ class PhotoProcessingPolicyTest {
     @Test fun oemExtensionTakesPrecedenceOverOtherRoutes() {
         assertEquals(PhotoProcessingRoute.OEM_EXTENSION, PhotoProcessingPolicy.select(true, true, true))
     }
+
+    @Test fun rearNoiseCleanupSkipsMissingOrModerateIso() {
+        assertEquals(RearSoftwareNoiseCleanup.NONE, RearNoiseReductionPolicy.select(null, null, 2))
+        assertEquals(RearSoftwareNoiseCleanup.NONE, RearNoiseReductionPolicy.select(1034, 1, 2))
+        assertEquals(RearSoftwareNoiseCleanup.NONE, RearNoiseReductionPolicy.select(1599, 1, 2))
+    }
+
+    @Test fun rearNoiseCleanupTrustsAppliedHighQualityHalProcessing() {
+        assertEquals(RearSoftwareNoiseCleanup.NONE, RearNoiseReductionPolicy.select(2609, 2, 2))
+    }
+
+    @Test fun rearNoiseCleanupRecommendsChromaOnlyForHighIsoWithoutHighQualityHal() {
+        assertEquals(RearSoftwareNoiseCleanup.CHROMA_ONLY, RearNoiseReductionPolicy.select(1905, 1, 2))
+        assertEquals(RearSoftwareNoiseCleanup.CHROMA_ONLY, RearNoiseReductionPolicy.select(2609, null, 2))
+    }
+
+    @Test fun rearNoiseCleanupRejectsInvalidThreshold() {
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            RearNoiseReductionPolicy.select(2609, null, 2, 0)
+        }
+    }
 }
