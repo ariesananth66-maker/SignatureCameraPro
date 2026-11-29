@@ -62,7 +62,10 @@ class SignatureImageProcessingEngineTest {
             hasMultipleFrames = true,
             hasDepthData = true
         )
-        val plan = SignatureImageProcessingEngine.createPlan(profile)
+        val plan = SignatureImageProcessingEngine.createPlan(
+            profile,
+            SignatureImageProcessingEngine.UserOptions(portraitEnabled = true)
+        )
         assertTrue(plan.stages.contains(SignatureImageProcessingEngine.Stage.NIGHT_MULTI_FRAME))
         assertTrue(plan.stages.contains(SignatureImageProcessingEngine.Stage.PORTRAIT_SEGMENTATION))
     }
