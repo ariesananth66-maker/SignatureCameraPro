@@ -2639,6 +2639,18 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                         val activePhysicalId = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                             result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                         } else null
+                        // The logical camera's advertised ISO range may differ from
+                        // the physical sensor currently producing this frame. Record
+                        // both ranges so unusually high JPEG EXIF ISO values can be
+                        // interpreted against the active sensor, not just camera ID 0.
+                        val activePhysicalIsoRange = activePhysicalId?.let { physicalId ->
+                            try {
+                                manager.getCameraCharacteristics(physicalId)
+                                    .get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
                         if (facing == "REAR" && sensorTimestamp != null) {
                             rearCaptureMetadataBySensorTimestamp.put(
                                 sensorTimestamp,
@@ -2661,7 +2673,8 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                             "SignatureCaptureDiag",
                             "STILL_CAPTURE facing=$facing cameraId=$cameraId physicalIds=${characteristics.physicalCameraIds.joinToString()} " +
                                 "activePhysicalId=${activePhysicalId ?: "unavailable"} frame=${result.frameNumber} sensorTimestamp=${sensorTimestamp ?: "unavailable"} " +
-                                "ISO=${iso ?: "unavailable"} sensorIsoRange=${sensorSensitivityRange?.lower ?: "?"}..${sensorSensitivityRange?.upper ?: "?"} " +
+                                "ISO=${iso ?: "unavailable"} logicalSensorIsoRange=${sensorSensitivityRange?.lower ?: "?"}..${sensorSensitivityRange?.upper ?: "?"} " +
+                                "activePhysicalIsoRange=${activePhysicalIsoRange?.lower ?: "?"}..${activePhysicalIsoRange?.upper ?: "?"} " +
                                 "exposureNs=${exposureNs ?: "unavailable"} " +
                                 "exposureMs=${exposureMs?.let { "%.3f".format(Locale.US, it) } ?: "unavailable"} " +
                                 "focalLengthMm=${focalLengthMm ?: "unavailable"} aperture=${aperture ?: "unavailable"} " +
