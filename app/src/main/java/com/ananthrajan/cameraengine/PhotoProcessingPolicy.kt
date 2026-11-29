@@ -26,3 +26,30 @@ internal object PhotoProcessingPolicy {
         else -> PhotoProcessingRoute.STANDARD_SDR
     }
 }
+
+
+/**
+ * A conservative recommendation for a future rear-camera software cleanup pass.
+ * The camera HAL remains the primary denoiser; software chroma cleanup is only
+ * considered for genuinely high ISO frames when HIGH_QUALITY was not applied.
+ */
+internal enum class RearSoftwareNoiseCleanup {
+    NONE,
+    CHROMA_ONLY
+}
+
+internal object RearNoiseReductionPolicy {
+    const val DEFAULT_MINIMUM_ISO = 1600
+
+    fun select(
+        iso: Int?,
+        appliedNoiseReductionMode: Int?,
+        highQualityMode: Int,
+        minimumIso: Int = DEFAULT_MINIMUM_ISO
+    ): RearSoftwareNoiseCleanup {
+        require(minimumIso > 0) { "minimumIso must be positive" }
+        if (iso == null || iso < minimumIso) return RearSoftwareNoiseCleanup.NONE
+        if (appliedNoiseReductionMode == highQualityMode) return RearSoftwareNoiseCleanup.NONE
+        return RearSoftwareNoiseCleanup.CHROMA_ONLY
+    }
+}
