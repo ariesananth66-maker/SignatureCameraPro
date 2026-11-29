@@ -2635,6 +2635,7 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                         val resultNr = result.get(CaptureResult.NOISE_REDUCTION_MODE)
                         val requestNr = request.get(CaptureRequest.NOISE_REDUCTION_MODE)
                         val exposureMs = exposureNs?.let { it / 1_000_000.0 }
+                        val sensorSensitivityRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
                         val activePhysicalId = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                             result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                         } else null
@@ -2660,7 +2661,8 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                             "SignatureCaptureDiag",
                             "STILL_CAPTURE facing=$facing cameraId=$cameraId physicalIds=${characteristics.physicalCameraIds.joinToString()} " +
                                 "activePhysicalId=${activePhysicalId ?: "unavailable"} frame=${result.frameNumber} sensorTimestamp=${sensorTimestamp ?: "unavailable"} " +
-                                "ISO=${iso ?: "unavailable"} exposureNs=${exposureNs ?: "unavailable"} " +
+                                "ISO=${iso ?: "unavailable"} sensorIsoRange=${sensorSensitivityRange?.lower ?: "?"}..${sensorSensitivityRange?.upper ?: "?"} " +
+                                "exposureNs=${exposureNs ?: "unavailable"} " +
                                 "exposureMs=${exposureMs?.let { "%.3f".format(Locale.US, it) } ?: "unavailable"} " +
                                 "focalLengthMm=${focalLengthMm ?: "unavailable"} aperture=${aperture ?: "unavailable"} " +
                                 "awbMode=${awbMode ?: "unavailable"} colorCorrectionMode=${colorCorrectionMode ?: "unavailable"} " +
@@ -3814,6 +3816,23 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
             }
 
             val sourceExif = try { ExifInterface(ByteArrayInputStream(originalBytes)) } catch (_: Exception) { null }
+            // Compare JPEG-carried exposure metadata with the exact Camera2 result
+            // matched by SENSOR_TIMESTAMP. EXIF is diagnostic only and never
+            // overrides the Camera2 values used by the processing policy.
+            val exifIso = sourceExif?.getAttribute("ISOSpeedRatings")
+                ?: sourceExif?.getAttribute("PhotographicSensitivity")
+            val exifExposureTime = sourceExif?.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)
+            val exifBrightnessValue = sourceExif?.getAttribute(ExifInterface.TAG_BRIGHTNESS_VALUE)
+            Log.i(
+                "SignatureRearSDR",
+                "JPEG_EXIF_COMPARE imageTimestamp=" + sensorTimestamp +
+                    " camera2ISO=" + (captureMetadata?.iso ?: "unmatched") +
+                    " exifISO=" + (exifIso ?: "unavailable") +
+                    " camera2ExposureNs=" + (captureMetadata?.exposureTimeNs ?: "unmatched") +
+                    " exifExposureTime=" + (exifExposureTime ?: "unavailable") +
+                    " exifBrightnessValue=" + (exifBrightnessValue ?: "unavailable") +
+                    " exifDateTimeOriginal=" + (sourceExif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) ?: "unavailable")
+            )
             val sourceDate = sourceExif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: sourceExif?.getAttribute(ExifInterface.TAG_DATETIME)
             val captureDate = try {
