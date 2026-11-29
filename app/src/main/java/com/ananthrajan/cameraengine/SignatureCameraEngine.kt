@@ -220,7 +220,7 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
     )
     // Rear still metadata is matched to ImageProxy.imageInfo.timestamp before
     // it is used for diagnostics; it never drives pixel processing strength.
-    private val rearCaptureMetadataBySensorTimestamp = ConcurrentHashMap<Long, RearCaptureMetadata>()
+    private val rearCaptureMetadataBySensorTimestamp = TimestampCaptureMetadataStore<RearCaptureMetadata>(maxEntries = 16)
     private val photoProcessingExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "SignaturePhotoProcessing").apply { isDaemon = true }
     }
@@ -2639,17 +2639,16 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                             result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                         } else null
                         if (facing == "REAR" && sensorTimestamp != null) {
-                            rearCaptureMetadataBySensorTimestamp[sensorTimestamp] = RearCaptureMetadata(
-                                iso = iso,
-                                exposureTimeNs = exposureNs,
-                                requestedNoiseReductionMode = requestNr,
-                                appliedNoiseReductionMode = resultNr,
-                                physicalCameraId = activePhysicalId
+                            rearCaptureMetadataBySensorTimestamp.put(
+                                sensorTimestamp,
+                                RearCaptureMetadata(
+                                    iso = iso,
+                                    exposureTimeNs = exposureNs,
+                                    requestedNoiseReductionMode = requestNr,
+                                    appliedNoiseReductionMode = resultNr,
+                                    physicalCameraId = activePhysicalId
+                                )
                             )
-                            while (rearCaptureMetadataBySensorTimestamp.size > 16) {
-                                rearCaptureMetadataBySensorTimestamp.keys.minOrNull()
-                                    ?.let { rearCaptureMetadataBySensorTimestamp.remove(it) } ?: break
-                            }
                         }
                         val focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH)
                         val aperture = result.get(CaptureResult.LENS_APERTURE)
@@ -3759,7 +3758,7 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
         }
         val plane = image.planes.firstOrNull() ?: return false
         val sensorTimestamp = image.imageInfo.timestamp
-        val captureMetadata = rearCaptureMetadataBySensorTimestamp.remove(sensorTimestamp)
+        val captureMetadata = rearCaptureMetadataBySensorTimestamp.take(sensorTimestamp)
         if (captureMetadata == null) {
             Log.i("SignatureRearSDR", "CAPTURE_METADATA_UNMATCHED imageTimestamp=" + sensorTimestamp + "; processing remains highlight-only")
         } else {
