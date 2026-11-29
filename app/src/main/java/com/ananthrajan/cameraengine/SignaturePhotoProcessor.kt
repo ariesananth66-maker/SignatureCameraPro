@@ -19,7 +19,7 @@ internal object SignaturePhotoProcessor {
      * Mild edge-aware chroma cleanup for high-ISO front STANDARD_SDR JPEGs.
      * Luma is carried through unchanged; only Cb/Cr are spatially averaged.
      */
-    fun applyHighIsoFrontChromaDenoise(source: Bitmap): Bitmap {
+    fun applyHighIsoChromaDenoise(source: Bitmap): Bitmap {
         val working = if (source.isMutable) source else source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
         val width = working.width
         val height = working.height
