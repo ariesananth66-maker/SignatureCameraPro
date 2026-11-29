@@ -3833,7 +3833,10 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
         return SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(captureDate ?: Date())
     }
 
-    private fun copyFrontPhotoExif(originalBytes: ByteArray, destination: Uri) {
+    private fun copyFrontPhotoExif(originalBytes: ByteArray, destination: Uri) =
+        copyStandardPhotoExif(originalBytes, destination)
+
+    private fun copyStandardPhotoExif(originalBytes: ByteArray, destination: Uri) {
         val source = ExifInterface(ByteArrayInputStream(originalBytes))
         val descriptor = contentResolver.openFileDescriptor(destination, "rw")
             ?: throw IllegalStateException("Could not open saved JPEG metadata")
@@ -3943,6 +3946,19 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                     throw IllegalStateException("JPEG encoding failed")
                 }
             } ?: throw IllegalStateException("Could not open image file")
+
+            // Preserve source capture metadata after upright rotation/cropping.
+            // Vendor MakerNotes are not fabricated; supported standard EXIF is copied.
+            try {
+                copyStandardPhotoExif(bytes, savedUri)
+            } catch (metadataError: Exception) {
+                Log.w(
+                    "SignatureFullFrame",
+                    "EXIF copy failed; processed image retained without copied metadata: " +
+                        metadataError.javaClass.simpleName,
+                    metadataError
+                )
+            }
 
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 contentResolver.update(
