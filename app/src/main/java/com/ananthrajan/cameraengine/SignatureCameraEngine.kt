@@ -3845,63 +3845,102 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
     }
 
     private fun saveFullFramePhoto(image: ImageProxy): Boolean {
-        val plane = image.planes.firstOrNull() ?: return false
-        val buffer = plane.buffer
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
-        val rotation = image.imageInfo.rotationDegrees
-        val upright = if (rotation != 0) {
-            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also {
-                if (it !== decoded) decoded.recycle()
-            }
-        } else decoded
-        val root = previewView.parent as? FrameLayout
-        val targetAspect = if (root != null && root.width > 0 && root.height > 0) root.width.toFloat() / root.height.toFloat()
-            else resources.displayMetrics.widthPixels.toFloat() / resources.displayMetrics.heightPixels.toFloat()
-        val sourceAspect = upright.width.toFloat() / upright.height.toFloat()
-        val cropWidth: Int
-        val cropHeight: Int
-        if (sourceAspect > targetAspect) {
-            cropHeight = upright.height
-            cropWidth = (cropHeight * targetAspect).toInt().coerceIn(1, upright.width)
-        } else {
-            cropWidth = upright.width
-            cropHeight = (cropWidth / targetAspect).toInt().coerceIn(1, upright.height)
-        }
-        val cropped = Bitmap.createBitmap(upright, (upright.width - cropWidth) / 2, (upright.height - cropHeight) / 2, cropWidth, cropHeight)
-        if (cropped !== upright) upright.recycle()
-        val processed = SignaturePhotoProcessor.applyNaturalHighlightRollOff(cropped)
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "Signature_FULL_$stamp.jpg")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SignatureCameraPro")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-        }
+        var decoded: Bitmap? = null
+        var upright: Bitmap? = null
+        var cropped: Bitmap? = null
+        var processed: Bitmap? = null
         var uri: Uri? = null
+
         return try {
+            val plane = image.planes.firstOrNull()
+                ?: throw IllegalStateException("Image has no JPEG plane")
+            val buffer = plane.buffer.duplicate()
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw IllegalStateException("JPEG decode failed")
+
+            val rotation = image.imageInfo.rotationDegrees
+            upright = if (rotation != 0) {
+                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(decoded!!, 0, 0, decoded!!.width, decoded!!.height, matrix, true)
+            } else {
+                decoded
+            }
+
+            val root = previewView.parent as? FrameLayout
+            val targetAspect = if (root != null && root.width > 0 && root.height > 0) {
+                root.width.toFloat() / root.height.toFloat()
+            } else {
+                resources.displayMetrics.widthPixels.toFloat() /
+                    resources.displayMetrics.heightPixels.toFloat()
+            }
+            val sourceAspect = upright!!.width.toFloat() / upright!!.height.toFloat()
+            val cropWidth: Int
+            val cropHeight: Int
+            if (sourceAspect > targetAspect) {
+                cropHeight = upright!!.height
+                cropWidth = (cropHeight * targetAspect).toInt().coerceIn(1, upright!!.width)
+            } else {
+                cropWidth = upright!!.width
+                cropHeight = (cropWidth / targetAspect).toInt().coerceIn(1, upright!!.height)
+            }
+            cropped = Bitmap.createBitmap(
+                upright!!,
+                (upright!!.width - cropWidth) / 2,
+                (upright!!.height - cropHeight) / 2,
+                cropWidth,
+                cropHeight
+            )
+            processed = SignaturePhotoProcessor.applyNaturalHighlightRollOff(cropped!!)
+
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "Signature_FULL_$stamp.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SignatureCameraPro")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
             val savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Could not create image file")
             uri = savedUri
             contentResolver.openOutputStream(savedUri)?.use { stream ->
-                if (!processed.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(85, 100), stream)) {
+                if (!processed!!.compress(
+                        Bitmap.CompressFormat.JPEG,
+                        jpegQuality.coerceIn(85, 100),
+                        stream
+                    )
+                ) {
                     throw IllegalStateException("JPEG encoding failed")
                 }
             } ?: throw IllegalStateException("Could not open image file")
+
             if (android.os.Build.VERSION.SDK_INT >= 29) {
-                contentResolver.update(savedUri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+                contentResolver.update(
+                    savedUri,
+                    ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+                    null,
+                    null
+                )
             }
             true
-        } catch (_: Exception) {
-            uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
+        } catch (e: Exception) {
+            uri?.let { savedUri ->
+                try { contentResolver.delete(savedUri, null, null) } catch (_: Exception) { }
+            }
+            Log.e("SignatureFullFrame", "FULL photo processing/save failed", e)
             false
         } finally {
-            if (processed !== cropped && !processed.isRecycled) processed.recycle()
-            if (!cropped.isRecycled) cropped.recycle()
+            // Keep every intermediate alive until encoding completes, then release
+            // all unique bitmaps even if decode, crop, processing or MediaStore fails.
+            listOf(processed, cropped, upright, decoded)
+                .filterNotNull()
+                .distinct()
+                .forEach { bitmap ->
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
         }
     }
 
