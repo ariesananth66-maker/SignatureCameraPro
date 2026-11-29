@@ -3759,15 +3759,17 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
         val plane = image.planes.firstOrNull() ?: return false
         val sensorTimestamp = image.imageInfo.timestamp
         val captureMetadata = rearCaptureMetadataBySensorTimestamp.take(sensorTimestamp)
+        val cleanupRecommendation = captureMetadata?.let {
+            RearNoiseReductionPolicy.select(
+                iso = it.iso,
+                appliedNoiseReductionMode = it.appliedNoiseReductionMode,
+                highQualityMode = CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
+        } ?: RearSoftwareNoiseCleanup.NONE
         if (captureMetadata == null) {
             Log.i("SignatureRearSDR", "CAPTURE_METADATA_UNMATCHED imageTimestamp=" + sensorTimestamp + "; processing remains highlight-only")
         } else {
             val exposureMs = captureMetadata.exposureTimeNs?.let { it / 1_000_000.0 }
-            val cleanupRecommendation = RearNoiseReductionPolicy.select(
-                iso = captureMetadata.iso,
-                appliedNoiseReductionMode = captureMetadata.appliedNoiseReductionMode,
-                highQualityMode = CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
-            )
             Log.i(
                 "SignatureRearSDR",
                 "CAPTURE_METADATA_MATCHED imageTimestamp=" + sensorTimestamp +
@@ -3800,7 +3802,12 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                 val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
                 Bitmap.createBitmap(decoded!!, 0, 0, decoded!!.width, decoded!!.height, matrix, true)
             } else decoded
-            processed = SignaturePhotoProcessor.applyNaturalHighlightRollOff(upright!!)
+            val noiseCleaned = if (cleanupRecommendation == RearSoftwareNoiseCleanup.CHROMA_ONLY) {
+                SignaturePhotoProcessor.applyHighIsoChromaDenoise(upright!!)
+            } else {
+                upright!!
+            }
+            processed = SignaturePhotoProcessor.applyNaturalHighlightRollOff(noiseCleaned)
             val output = ByteArrayOutputStream()
             if (!processed!!.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(90, 100), output)) {
                 throw IllegalStateException("Rear JPEG encode failed")
@@ -3840,7 +3847,11 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }, null, null)
             }
-            Log.i("SignatureRearSDR", "APPLIED conservative highlight roll-off; no crop; rotation=$rotation")
+            Log.i(
+                "SignatureRearSDR",
+                "APPLIED conservative highlight roll-off; softwareNR=" + cleanupRecommendation +
+                    "; no crop; rotation=$rotation"
+            )
             true
         } catch (e: Exception) {
             uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
