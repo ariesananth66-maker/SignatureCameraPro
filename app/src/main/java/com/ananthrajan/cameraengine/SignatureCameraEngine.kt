@@ -3874,7 +3874,44 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
         }
     }
 
+    private fun saveOriginalFullFrameJpeg(bytes: ByteArray): Boolean {
+        var uri: Uri? = null
+        return try {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "Signature_FULL_Original_$stamp.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SignatureCameraPro")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create original JPEG file")
+            uri = savedUri
+            contentResolver.openOutputStream(savedUri)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("Could not open original JPEG file")
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                contentResolver.update(
+                    savedUri,
+                    ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) },
+                    null,
+                    null
+                )
+            }
+            Log.w("SignatureFullFrame", "Saved untouched source JPEG as processing fallback")
+            true
+        } catch (e: Exception) {
+            uri?.let { savedUri ->
+                try { contentResolver.delete(savedUri, null, null) } catch (_: Exception) { }
+            }
+            Log.e("SignatureFullFrame", "Original JPEG fallback save failed", e)
+            false
+        }
+    }
+
     private fun saveFullFramePhoto(image: ImageProxy): Boolean {
+        var originalJpegBytes: ByteArray? = null
         var decoded: Bitmap? = null
         var upright: Bitmap? = null
         var cropped: Bitmap? = null
@@ -3882,11 +3919,15 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
         var uri: Uri? = null
 
         return try {
+            if (image.format != ImageFormat.JPEG) {
+                throw IllegalStateException("FULL route expected JPEG but received format=${image.format}")
+            }
             val plane = image.planes.firstOrNull()
                 ?: throw IllegalStateException("Image has no JPEG plane")
             val buffer = plane.buffer.duplicate()
             val bytes = ByteArray(buffer.remaining())
             buffer.get(bytes)
+            originalJpegBytes = bytes
             decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 ?: throw IllegalStateException("JPEG decode failed")
 
@@ -3954,10 +3995,11 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
             } catch (metadataError: Exception) {
                 Log.w(
                     "SignatureFullFrame",
-                    "EXIF copy failed; processed image retained without copied metadata: " +
-                        metadataError.javaClass.simpleName,
+                    "EXIF copy failed; restoring untouched source JPEG and its original metadata",
                     metadataError
                 )
+                contentResolver.openOutputStream(savedUri, "wt")?.use { it.write(bytes) }
+                    ?: throw IllegalStateException("Could not restore original JPEG after EXIF failure")
             }
 
             if (android.os.Build.VERSION.SDK_INT >= 29) {
@@ -3973,8 +4015,8 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
             uri?.let { savedUri ->
                 try { contentResolver.delete(savedUri, null, null) } catch (_: Exception) { }
             }
-            Log.e("SignatureFullFrame", "FULL photo processing/save failed", e)
-            false
+            Log.e("SignatureFullFrame", "FULL photo processing/save failed; attempting untouched JPEG fallback", e)
+            originalJpegBytes?.let { return saveOriginalFullFrameJpeg(it) } ?: false
         } finally {
             // Keep every intermediate alive until encoding completes, then release
             // all unique bitmaps even if decode, crop, processing or MediaStore fails.
