@@ -35,6 +35,10 @@ class PhotoProcessingPolicyTest {
         assertEquals(RearSoftwareNoiseCleanup.CHROMA_ONLY, RearNoiseReductionPolicy.select(2609, null, 2))
     }
 
+    @Test fun rearNoiseCleanupIncludesExactIsoThreshold() {
+        assertEquals(RearSoftwareNoiseCleanup.CHROMA_ONLY, RearNoiseReductionPolicy.select(1600, 1, 2))
+    }
+
     @Test fun rearNoiseCleanupRejectsInvalidThreshold() {
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
             RearNoiseReductionPolicy.select(2609, null, 2, 0)
