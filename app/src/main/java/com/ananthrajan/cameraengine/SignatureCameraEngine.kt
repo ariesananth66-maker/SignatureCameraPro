@@ -3763,6 +3763,11 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
             Log.i("SignatureRearSDR", "CAPTURE_METADATA_UNMATCHED imageTimestamp=" + sensorTimestamp + "; processing remains highlight-only")
         } else {
             val exposureMs = captureMetadata.exposureTimeNs?.let { it / 1_000_000.0 }
+            val cleanupRecommendation = RearNoiseReductionPolicy.select(
+                iso = captureMetadata.iso,
+                appliedNoiseReductionMode = captureMetadata.appliedNoiseReductionMode,
+                highQualityMode = CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
             Log.i(
                 "SignatureRearSDR",
                 "CAPTURE_METADATA_MATCHED imageTimestamp=" + sensorTimestamp +
@@ -3771,6 +3776,7 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                     " exposureMs=" + (exposureMs?.let { "%.3f".format(Locale.US, it) } ?: "unavailable") +
                     " NR_requested=" + (captureMetadata.requestedNoiseReductionMode?.let { nrModeName(it) } ?: "not-set") +
                     " NR_applied=" + (captureMetadata.appliedNoiseReductionMode?.let { nrModeName(it) } ?: "unavailable") +
+                    " softwareNR_recommendation=" + cleanupRecommendation +
                     " physicalId=" + (captureMetadata.physicalCameraId ?: "unavailable")
             )
         }
