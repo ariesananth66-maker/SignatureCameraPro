@@ -3664,17 +3664,21 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                 })
             } else if (
                 processingRoute == PhotoProcessingRoute.STANDARD_SDR &&
-                cameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA &&
                 !ultraHdrCaptureEnabled &&
                 selectedPhotoExtension == null
             ) {
-                // Front standard-SDR JPEG only. Exact sensor timestamp match is mandatory.
+                // Standard SDR JPEGs are processed off the UI thread. Rear uses a
+                // conservative highlight-only pass; front retains timestamp-gated chroma NR.
                 capture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
                         try {
                             photoProcessingExecutor.execute {
-                                val saved = try { saveFrontStandardSdrPhoto(image) } catch (e: Exception) {
-                                    Log.w("SignatureChromaNR", "Front JPEG processing failed; preserving original: " + e.javaClass.simpleName, e)
+                                val isFront = cameraSelector == CameraSelector.DEFAULT_FRONT_CAMERA
+                                val saved = try {
+                                    if (isFront) saveFrontStandardSdrPhoto(image)
+                                    else saveRearStandardSdrPhoto(image)
+                                } catch (e: Exception) {
+                                    Log.w("SignatureStandardSDR", "JPEG processing failed; original fallback attempted: " + e.javaClass.simpleName, e)
                                     false
                                 } finally {
                                     image.close()
@@ -3688,7 +3692,7 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                             }
                         } catch (e: Exception) {
                             image.close()
-                            Log.e("SignatureChromaNR", "Background executor unavailable; original image not processed", e)
+                            Log.e("SignatureStandardSDR", "Background executor unavailable", e)
                             if (useScreenFlash) hideScreenFlash()
                             if (::captureButton.isInitialized) captureButton.isEnabled = true
                             Toast.makeText(this@BaseSignatureCameraActivity, "Photo processing unavailable", Toast.LENGTH_LONG).show()
@@ -3717,6 +3721,120 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
             }
         }
         if (useScreenFlash) handler.postDelayed(captureAction, 120L) else captureAction.run()
+    }
+
+    /**
+     * Rear STANDARD_SDR finishing path. Keeps the complete decoded sensor frame
+     * (no viewfinder crop), applies only the existing mild highlight shoulder,
+     * and restores the untouched source JPEG if processing or EXIF preservation fails.
+     */
+    private fun saveRearStandardSdrPhoto(image: ImageProxy): Boolean {
+        if (image.format != ImageFormat.JPEG) {
+            Log.w("SignatureRearSDR", "Unexpected format=" + image.format + "; cannot process JPEG")
+            return false
+        }
+        val plane = image.planes.firstOrNull() ?: return false
+        val buffer = plane.buffer.duplicate()
+        val originalBytes = ByteArray(buffer.remaining())
+        buffer.get(originalBytes)
+
+        var decoded: Bitmap? = null
+        var upright: Bitmap? = null
+        var processed: Bitmap? = null
+        var uri: Uri? = null
+        return try {
+            val decodeOptions = BitmapFactory.Options().apply {
+                inMutable = true
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            decoded = BitmapFactory.decodeByteArray(originalBytes, 0, originalBytes.size, decodeOptions)
+                ?: throw IllegalStateException("Rear JPEG decode failed")
+            val rotation = image.imageInfo.rotationDegrees
+            upright = if (rotation != 0) {
+                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(decoded!!, 0, 0, decoded!!.width, decoded!!.height, matrix, true)
+            } else decoded
+            processed = SignaturePhotoProcessor.applyNaturalHighlightRollOff(upright!!)
+            val output = ByteArrayOutputStream()
+            if (!processed!!.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(90, 100), output)) {
+                throw IllegalStateException("Rear JPEG encode failed")
+            }
+
+            val sourceExif = try { ExifInterface(ByteArrayInputStream(originalBytes)) } catch (_: Exception) { null }
+            val sourceDate = sourceExif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: sourceExif?.getAttribute(ExifInterface.TAG_DATETIME)
+            val captureDate = try {
+                sourceDate?.let {
+                    SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).apply { isLenient = false }.parse(it)
+                }
+            } catch (_: Exception) { null }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(captureDate ?: Date())
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "Signature_Rear_$stamp.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SignatureCameraPro")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create rear JPEG")
+            uri = savedUri
+            contentResolver.openOutputStream(savedUri)?.use { it.write(output.toByteArray()) }
+                ?: throw IllegalStateException("Could not open rear JPEG")
+            try {
+                copyStandardPhotoExif(originalBytes, savedUri)
+            } catch (metadataError: Exception) {
+                Log.w("SignatureRearSDR", "EXIF copy failed; restoring untouched source JPEG", metadataError)
+                contentResolver.openOutputStream(savedUri, "wt")?.use { it.write(originalBytes) }
+                    ?: throw IllegalStateException("Could not restore original rear JPEG")
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                contentResolver.update(savedUri, ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }, null, null)
+            }
+            Log.i("SignatureRearSDR", "APPLIED conservative highlight roll-off; no crop; rotation=$rotation")
+            true
+        } catch (e: Exception) {
+            uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
+            Log.w("SignatureRearSDR", "Processing failed; saving untouched original JPEG", e)
+            saveOriginalRearJpeg(originalBytes)
+        } finally {
+            listOf(processed, upright, decoded).filterNotNull().distinct().forEach {
+                if (!it.isRecycled) it.recycle()
+            }
+        }
+    }
+
+    private fun saveOriginalRearJpeg(bytes: ByteArray): Boolean {
+        var uri: Uri? = null
+        return try {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "Signature_Rear_Original_$stamp.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SignatureCameraPro")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val savedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create original rear JPEG")
+            uri = savedUri
+            contentResolver.openOutputStream(savedUri)?.use { it.write(bytes) }
+                ?: throw IllegalStateException("Could not write original rear JPEG")
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                contentResolver.update(savedUri, ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }, null, null)
+            }
+            true
+        } catch (e: Exception) {
+            uri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
+            Log.e("SignatureRearSDR", "Original JPEG fallback save failed", e)
+            false
+        }
     }
 
     private fun saveFrontStandardSdrPhoto(image: ImageProxy): Boolean {
