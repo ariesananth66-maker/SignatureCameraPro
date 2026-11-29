@@ -210,6 +210,17 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
     private var jpegQuality = 95
     // Exact Camera2 SENSOR_TIMESTAMP -> ISO bridge for front still JPEGs only.
     private val frontCaptureIsoBySensorTimestamp = ConcurrentHashMap<Long, Int>()
+
+    private data class RearCaptureMetadata(
+        val iso: Int?,
+        val exposureTimeNs: Long?,
+        val requestedNoiseReductionMode: Int?,
+        val appliedNoiseReductionMode: Int?,
+        val physicalCameraId: String?
+    )
+    // Rear still metadata is matched to ImageProxy.imageInfo.timestamp before
+    // it is used for diagnostics; it never drives pixel processing strength.
+    private val rearCaptureMetadataBySensorTimestamp = ConcurrentHashMap<Long, RearCaptureMetadata>()
     private val photoProcessingExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "SignaturePhotoProcessing").apply { isDaemon = true }
     }
@@ -2627,6 +2638,19 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                         val activePhysicalId = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                             result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                         } else null
+                        if (facing == "REAR" && sensorTimestamp != null) {
+                            rearCaptureMetadataBySensorTimestamp[sensorTimestamp] = RearCaptureMetadata(
+                                iso = iso,
+                                exposureTimeNs = exposureNs,
+                                requestedNoiseReductionMode = requestNr,
+                                appliedNoiseReductionMode = resultNr,
+                                physicalCameraId = activePhysicalId
+                            )
+                            while (rearCaptureMetadataBySensorTimestamp.size > 16) {
+                                rearCaptureMetadataBySensorTimestamp.keys.minOrNull()
+                                    ?.let { rearCaptureMetadataBySensorTimestamp.remove(it) } ?: break
+                            }
+                        }
                         val focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH)
                         val aperture = result.get(CaptureResult.LENS_APERTURE)
                         val awbMode = result.get(CaptureResult.CONTROL_AWB_MODE)
@@ -3734,6 +3758,23 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
             return false
         }
         val plane = image.planes.firstOrNull() ?: return false
+        val sensorTimestamp = image.imageInfo.timestamp
+        val captureMetadata = rearCaptureMetadataBySensorTimestamp.remove(sensorTimestamp)
+        if (captureMetadata == null) {
+            Log.i("SignatureRearSDR", "CAPTURE_METADATA_UNMATCHED imageTimestamp=" + sensorTimestamp + "; processing remains highlight-only")
+        } else {
+            val exposureMs = captureMetadata.exposureTimeNs?.let { it / 1_000_000.0 }
+            Log.i(
+                "SignatureRearSDR",
+                "CAPTURE_METADATA_MATCHED imageTimestamp=" + sensorTimestamp +
+                    " ISO=" + (captureMetadata.iso ?: "unavailable") +
+                    " exposureNs=" + (captureMetadata.exposureTimeNs ?: "unavailable") +
+                    " exposureMs=" + (exposureMs?.let { "%.3f".format(Locale.US, it) } ?: "unavailable") +
+                    " NR_requested=" + (captureMetadata.requestedNoiseReductionMode?.let { nrModeName(it) } ?: "not-set") +
+                    " NR_applied=" + (captureMetadata.appliedNoiseReductionMode?.let { nrModeName(it) } ?: "unavailable") +
+                    " physicalId=" + (captureMetadata.physicalCameraId ?: "unavailable")
+            )
+        }
         val buffer = plane.buffer.duplicate()
         val originalBytes = ByteArray(buffer.remaining())
         buffer.get(originalBytes)
