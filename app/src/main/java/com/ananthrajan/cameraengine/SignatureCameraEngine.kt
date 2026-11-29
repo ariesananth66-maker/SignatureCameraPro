@@ -3930,7 +3930,7 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
                 Bitmap.createBitmap(decoded!!, 0, 0, decoded!!.width, decoded!!.height, matrix, true)
                     .also { if (it !== decoded) decoded?.recycle() }
             } else decoded
-            processed = SignaturePhotoProcessor.applyHighIsoFrontChromaDenoise(upright!!)
+            processed = SignaturePhotoProcessor.applyHighIsoChromaDenoise(upright!!)
             val output = ByteArrayOutputStream()
             if (!processed!!.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(90, 100), output)) {
                 throw IllegalStateException("JPEG encode failed")
