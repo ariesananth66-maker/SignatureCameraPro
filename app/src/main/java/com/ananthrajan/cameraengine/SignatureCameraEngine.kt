@@ -3623,11 +3623,38 @@ abstract class BaseSignatureCameraActivity : ComponentActivity() {
             if (processingRoute == PhotoProcessingRoute.FULL_FRAME_SDR) {
                 capture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
-                        val saved = try { saveFullFramePhoto(image) } catch (_: Exception) { false } finally { image.close() }
-                        if (useScreenFlash) hideScreenFlash()
-                        if (::captureButton.isInitialized) captureButton.isEnabled = true
-                        if (saved) refreshGalleryThumbnail()
-                        Toast.makeText(this@BaseSignatureCameraActivity, if (saved) "FULL photo saved to Gallery" else "FULL photo save failed", Toast.LENGTH_SHORT).show()
+                        try {
+                            photoProcessingExecutor.execute {
+                                val saved = try {
+                                    saveFullFramePhoto(image)
+                                } catch (e: Exception) {
+                                    Log.e("SignatureFullFrame", "Background FULL processing failed", e)
+                                    false
+                                } finally {
+                                    image.close()
+                                }
+                                handler.post {
+                                    if (useScreenFlash) hideScreenFlash()
+                                    if (::captureButton.isInitialized) captureButton.isEnabled = true
+                                    if (saved) refreshGalleryThumbnail()
+                                    Toast.makeText(
+                                        this@BaseSignatureCameraActivity,
+                                        if (saved) "FULL photo saved to Gallery" else "FULL photo save failed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        } catch (e: Exception) {
+                            image.close()
+                            Log.e("SignatureFullFrame", "Background executor unavailable", e)
+                            if (useScreenFlash) hideScreenFlash()
+                            if (::captureButton.isInitialized) captureButton.isEnabled = true
+                            Toast.makeText(
+                                this@BaseSignatureCameraActivity,
+                                "FULL photo processing unavailable",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                     override fun onError(exception: ImageCaptureException) {
                         if (useScreenFlash) hideScreenFlash()
